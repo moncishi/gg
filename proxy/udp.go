@@ -203,7 +203,14 @@ func (p *Proxy) GetOrBuildUDPConn(lAddr net.Addr, target string, data []byte) (r
 			p.nm.Unlock()
 			return nil, fmt.Errorf("GetOrBuildUDPConn dial error: %w", err)
 		}
-		rc = c.(net.PacketConn)
+		rc, ok = c.(net.PacketConn)
+		if !ok {
+			_ = c.Close()
+			p.nm.Lock()
+			p.nm.Remove(connIdent) // close channel to inform that establishment ends
+			p.nm.Unlock()
+			return nil, fmt.Errorf("GetOrBuildUDPConn: %T does not implement net.PacketConn", c)
+		}
 		p.nm.Lock()
 		p.nm.Remove(connIdent) // close channel to inform that establishment ends
 		conn = p.nm.Insert(connIdent, rc)
