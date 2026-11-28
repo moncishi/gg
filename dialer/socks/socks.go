@@ -6,6 +6,7 @@ import (
 	"github.com/nadoo/glider/proxy"
 	"github.com/nadoo/glider/proxy/socks4"
 	"github.com/nadoo/glider/proxy/socks5"
+	xproxy "golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 	"net"
 	"net/url"
@@ -30,12 +31,26 @@ type Socks struct {
 	UDP      bool   `json:"udp"`
 }
 
+type gliderDialerAdapter struct {
+	d xproxy.Dialer
+}
+
+func (g *gliderDialerAdapter) Addr() string { return "CHAIN" }
+
+func (g *gliderDialerAdapter) Dial(network, addr string) (net.Conn, error) {
+	return g.d.Dial(network, addr)
+}
+
+func (g *gliderDialerAdapter) DialUDP(network, addr string) (net.PacketConn, error) {
+	return nil, proxy.ErrNotSupported
+}
+
 func NewSocks(link string, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
 	s, err := ParseSocksURL(link)
 	if err != nil {
 		return nil, dialer.InvalidParameterErr
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func NewSocks5FromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
@@ -43,20 +58,30 @@ func NewSocks5FromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dial
 	if err != nil {
 		return nil, err
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func (s *Socks) Dialer() (*dialer.Dialer, error) {
+	return s.DialerWithNext(dialer.SymmetricDirect)
+}
+
+func (s *Socks) DialerWithNext(next xproxy.Dialer) (*dialer.Dialer, error) {
 	link := s.ExportToURL()
+	var base proxy.Dialer = &proxy.Direct{}
+	supportUDP := s.UDP
+	if next != nil && next != dialer.SymmetricDirect {
+		base = &gliderDialerAdapter{d: next}
+		supportUDP = false
+	}
 	switch s.Protocol {
 	case "", "socks", "socks5":
-		d, err := socks5.NewSocks5Dialer(link, &proxy.Direct{})
+		d, err := socks5.NewSocks5Dialer(link, base)
 		if err != nil {
 			return nil, err
 		}
-		return dialer.NewDialer(d, s.UDP, s.Name, s.Protocol, link), nil
+		return dialer.NewDialer(d, supportUDP, s.Name, s.Protocol, link), nil
 	case "socks4", "socks4a":
-		d, err := socks4.NewSocks4Dialer(link, &proxy.Direct{})
+		d, err := socks4.NewSocks4Dialer(link, base)
 		if err != nil {
 			return nil, err
 		}

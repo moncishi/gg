@@ -10,6 +10,10 @@ import (
 	"github.com/mzz2017/gg/dialer/transport/ws"
 	"github.com/mzz2017/softwind/protocol"
 	"github.com/mzz2017/softwind/transport/grpc"
+	"github.com/sagernet/sing-vmess/vless"
+	"github.com/sagernet/sing/common/logger"
+	M "github.com/sagernet/sing/common/metadata"
+	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 	"net"
 	"net/url"
@@ -22,25 +26,30 @@ func init() {
 	dialer.FromLinkRegister("vmess", NewV2Ray)
 	dialer.FromLinkRegister("vless", NewV2Ray)
 	dialer.FromClashRegister("vmess", NewVMessFromClashObj)
+	dialer.FromClashRegister("vless", NewVlessFromClashObj)
 }
 
 type V2Ray struct {
-	Ps            string `json:"ps"`
-	Add           string `json:"add"`
-	Port          string `json:"port"`
-	ID            string `json:"id"`
-	Aid           string `json:"aid"`
-	Net           string `json:"net"`
-	Type          string `json:"type"`
-	Host          string `json:"host"`
-	SNI           string `json:"sni"`
-	Path          string `json:"path"`
-	TLS           string `json:"tls"`
-	Flow          string `json:"flow,omitempty"`
-	Alpn          string `json:"alpn,omitempty"`
-	AllowInsecure bool   `json:"allowInsecure"`
-	V             string `json:"v"`
-	Protocol      string `json:"protocol"`
+	Ps               string `json:"ps"`
+	Add              string `json:"add"`
+	Port             string `json:"port"`
+	ID               string `json:"id"`
+	Aid              string `json:"aid"`
+	Net              string `json:"net"`
+	Type             string `json:"type"`
+	Host             string `json:"host"`
+	SNI              string `json:"sni"`
+	Path             string `json:"path"`
+	TLS              string `json:"tls"`
+	Flow             string `json:"flow,omitempty"`
+	Alpn             string `json:"alpn,omitempty"`
+	Fingerprint      string `json:"fp,omitempty"`
+	RealityPublicKey string `json:"pbk,omitempty"`
+	RealityShortID   string `json:"sid,omitempty"`
+	AllowInsecure    bool   `json:"allowInsecure"`
+	UDP              bool   `json:"udp,omitempty"`
+	V                string `json:"v"`
+	Protocol         string `json:"protocol"`
 }
 
 func NewV2Ray(link string, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
@@ -65,10 +74,10 @@ func NewV2Ray(link string, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
 	default:
 		return nil, dialer.InvalidParameterErr
 	}
-	if opt.AllowInsecure {
+	if opt != nil && opt.AllowInsecure {
 		s.AllowInsecure = true
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func NewVMessFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
@@ -76,16 +85,32 @@ func NewVMessFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Diale
 	if err != nil {
 		return nil, err
 	}
-	if opt.AllowInsecure {
+	if opt != nil && opt.AllowInsecure {
 		s.AllowInsecure = true
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
+}
+
+func NewVlessFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
+	s, err := ParseClashVLESS(o)
+	if err != nil {
+		return nil, err
+	}
+	if opt != nil && opt.AllowInsecure {
+		s.AllowInsecure = true
+	}
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func (s *V2Ray) Dialer() (data *dialer.Dialer, err error) {
-	var (
+	return s.DialerWithNext(dialer.SymmetricDirect)
+}
+
+func (s *V2Ray) DialerWithNext(next proxy.Dialer) (data *dialer.Dialer, err error) {
+	d := next
+	if d == nil {
 		d = dialer.SymmetricDirect
-	)
+	}
 
 	switch strings.ToLower(s.Net) {
 	case "ws":
@@ -111,22 +136,52 @@ func (s *V2Ray) Dialer() (data *dialer.Dialer, err error) {
 			return nil, err
 		}
 	case "tcp":
-		if s.TLS == "tls" || s.TLS == "xtls" {
+		if s.TLS == "reality" || s.RealityPublicKey != "" {
 			sni := s.SNI
 			if sni == "" {
 				sni = s.Host
 			}
-			u := url.URL{
-				Scheme: "tls",
-				Host:   net.JoinHostPort(s.Add, s.Port),
-				RawQuery: url.Values{
-					"sni":           []string{sni},
-					"allowInsecure": []string{common.BoolToString(s.AllowInsecure)},
-				}.Encode(),
+			d = &realityTransportDialer{
+				next:        d,
+				proxyAddr:   net.JoinHostPort(s.Add, s.Port),
+				serverName:  sni,
+				publicKey:   s.RealityPublicKey,
+				shortID:     s.RealityShortID,
+				fingerprint: s.Fingerprint,
 			}
-			d, err = tls.NewTls(u.String(), d)
-			if err != nil {
-				return nil, err
+		} else if s.TLS == "tls" || s.TLS == "xtls" {
+			sni := s.SNI
+			if sni == "" {
+				sni = s.Host
+			}
+			if s.Fingerprint != "" || s.Alpn != "" {
+				var alpn []string
+				for _, a := range strings.Split(s.Alpn, ",") {
+					a = strings.TrimSpace(a)
+					if a != "" {
+						alpn = append(alpn, a)
+					}
+				}
+				d = &utlsTransportDialer{
+					next:          d,
+					serverName:    sni,
+					alpn:          alpn,
+					allowInsecure: s.AllowInsecure,
+					fingerprint:   s.Fingerprint,
+				}
+			} else {
+				u := url.URL{
+					Scheme: "tls",
+					Host:   net.JoinHostPort(s.Add, s.Port),
+					RawQuery: url.Values{
+						"sni":           []string{sni},
+						"allowInsecure": []string{common.BoolToString(s.AllowInsecure)},
+					}.Encode(),
+				}
+				d, err = tls.NewTls(u.String(), d)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 		if s.Type != "none" && s.Type != "" {
@@ -151,6 +206,19 @@ func (s *V2Ray) Dialer() (data *dialer.Dialer, err error) {
 		return nil, fmt.Errorf("%w: network: %v", dialer.UnexpectedFieldErr, s.Net)
 	}
 
+	if s.Protocol == "vless" {
+		vc, err := vless.NewClient(s.ID, s.Flow, logger.NOP())
+		if err != nil {
+			return nil, err
+		}
+		vd := &vlessDialer{
+			transport: vc,
+			next:      d,
+			proxyAddr: net.JoinHostPort(s.Add, s.Port),
+		}
+		return dialer.NewDialer(vd, true, s.Ps, s.Protocol, s.ExportToURL()), nil
+	}
+
 	if d, err = protocol.NewDialer(s.Protocol, d, protocol.Header{
 		ProxyAddress: net.JoinHostPort(s.Add, s.Port),
 		Cipher:       "aes-128-gcm",
@@ -160,6 +228,94 @@ func (s *V2Ray) Dialer() (data *dialer.Dialer, err error) {
 		return nil, err
 	}
 	return dialer.NewDialer(d, true, s.Ps, s.Protocol, s.ExportToURL()), nil
+}
+
+type realityTransportDialer struct {
+	next        proxy.Dialer
+	proxyAddr   string
+	serverName  string
+	publicKey   string
+	shortID     string
+	fingerprint string
+}
+
+func (r *realityTransportDialer) Dial(network, addr string) (net.Conn, error) {
+	rc, err := r.next.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return tls.DialReality(rc, r.serverName, r.publicKey, r.shortID, r.fingerprint)
+}
+
+type utlsTransportDialer struct {
+	next          proxy.Dialer
+	serverName    string
+	alpn          []string
+	allowInsecure bool
+	fingerprint   string
+}
+
+func (u *utlsTransportDialer) Dial(network, addr string) (net.Conn, error) {
+	rc, err := u.next.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return tls.DialUTLS(rc, u.serverName, u.alpn, u.allowInsecure, u.fingerprint)
+}
+
+type vlessDialer struct {
+	transport *vless.Client
+	next      proxy.Dialer
+	proxyAddr string
+}
+
+func (v *vlessDialer) Dial(network, addr string) (net.Conn, error) {
+	dest := M.ParseSocksaddr(addr)
+	if !dest.IsValid() || dest.Port == 0 {
+		return nil, fmt.Errorf("invalid target address: %v", addr)
+	}
+	conn, err := v.next.Dial("tcp", v.proxyAddr)
+	if err != nil {
+		return nil, err
+	}
+	switch network {
+	case "tcp":
+		c, err := v.transport.DialConn(conn, dest)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return c, nil
+	case "udp":
+		pc, err := v.transport.DialPacketConn(conn, dest)
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return &vlessPacketConnAdapter{PacketConn: pc, remoteAddr: conn.RemoteAddr(), writeAddr: dest}, nil
+	default:
+		_ = conn.Close()
+		return nil, net.UnknownNetworkError(network)
+	}
+}
+
+type vlessPacketConnAdapter struct {
+	net.PacketConn
+	remoteAddr net.Addr
+	writeAddr  net.Addr
+}
+
+func (c *vlessPacketConnAdapter) Read(b []byte) (int, error) {
+	n, _, err := c.PacketConn.ReadFrom(b)
+	return n, err
+}
+
+func (c *vlessPacketConnAdapter) Write(b []byte) (int, error) {
+	return c.PacketConn.WriteTo(b, c.writeAddr)
+}
+
+func (c *vlessPacketConnAdapter) RemoteAddr() net.Addr {
+	return c.remoteAddr
 }
 
 func ParseClashVMess(o *yaml.Node) (data *V2Ray, err error) {
@@ -241,32 +397,122 @@ func ParseClashVMess(o *yaml.Node) (data *V2Ray, err error) {
 	}
 	return s, nil
 }
-func ParseVlessURL(vless string) (data *V2Ray, err error) {
-	u, err := url.Parse(vless)
+func ParseClashVLESS(o *yaml.Node) (data *V2Ray, err error) {
+	type WSOptions struct {
+		Path    string            `yaml:"path,omitempty"`
+		Headers map[string]string `yaml:"headers,omitempty"`
+	}
+	type GrpcOptions struct {
+		GrpcServiceName string `yaml:"grpc-service-name,omitempty"`
+	}
+	type HTTP2Options struct {
+		Host []string `yaml:"host,omitempty"`
+		Path string   `yaml:"path,omitempty"`
+	}
+	type RealityOptions struct {
+		PublicKey string `yaml:"public-key,omitempty"`
+		ShortID   string `yaml:"short-id,omitempty"`
+	}
+	type VlessOption struct {
+		Name              string         `yaml:"name"`
+		Server            string         `yaml:"server"`
+		Port              int            `yaml:"port"`
+		UUID              string         `yaml:"uuid"`
+		UDP               bool           `yaml:"udp,omitempty"`
+		Network           string         `yaml:"network,omitempty"`
+		TLS               bool           `yaml:"tls,omitempty"`
+		SkipCertVerify    bool           `yaml:"skip-cert-verify,omitempty"`
+		ServerName        string         `yaml:"servername,omitempty"`
+		SNI               string         `yaml:"sni,omitempty"`
+		Flow              string         `yaml:"flow,omitempty"`
+		ClientFingerprint string         `yaml:"client-fingerprint,omitempty"`
+		Alpn              []string       `yaml:"alpn,omitempty"`
+		HTTP2Opts         HTTP2Options   `yaml:"h2-opts,omitempty"`
+		GrpcOpts          GrpcOptions    `yaml:"grpc-opts,omitempty"`
+		WSOpts            WSOptions      `yaml:"ws-opts,omitempty"`
+		RealityOpts       RealityOptions `yaml:"reality-opts,omitempty"`
+	}
+	var option VlessOption
+	if err = o.Decode(&option); err != nil {
+		return nil, err
+	}
+	if option.Network == "" {
+		option.Network = "tcp"
+	}
+	var path, host string
+	switch strings.ToLower(option.Network) {
+	case "ws":
+		path = option.WSOpts.Path
+		host = option.WSOpts.Headers["Host"]
+	case "grpc":
+		path = option.GrpcOpts.GrpcServiceName
+	case "h2":
+		host = strings.Join(option.HTTP2Opts.Host, ",")
+		path = option.HTTP2Opts.Path
+	}
+	sni := option.ServerName
+	if sni == "" {
+		sni = option.SNI
+	}
+	s := &V2Ray{
+		Ps:               option.Name,
+		Add:              option.Server,
+		Port:             strconv.Itoa(option.Port),
+		ID:               option.UUID,
+		Net:              option.Network,
+		Type:             "none",
+		Host:             host,
+		SNI:              sni,
+		Path:             path,
+		Flow:             option.Flow,
+		Alpn:             strings.Join(option.Alpn, ","),
+		Fingerprint:      option.ClientFingerprint,
+		RealityPublicKey: option.RealityOpts.PublicKey,
+		RealityShortID:   option.RealityOpts.ShortID,
+		AllowInsecure:    option.SkipCertVerify,
+		UDP:              option.UDP,
+		Protocol:         "vless",
+	}
+	if s.RealityPublicKey != "" {
+		s.TLS = "reality"
+	} else if option.TLS {
+		s.TLS = "tls"
+	} else {
+		s.TLS = "none"
+	}
+	return s, nil
+}
+
+func ParseVlessURL(vlessURL string) (data *V2Ray, err error) {
+	u, err := url.Parse(vlessURL)
 	if err != nil {
 		return nil, err
 	}
+	q := u.Query()
 	data = &V2Ray{
-		Ps:            u.Fragment,
-		Add:           u.Hostname(),
-		Port:          u.Port(),
-		ID:            u.User.String(),
-		Net:           u.Query().Get("type"),
-		Type:          u.Query().Get("headerType"),
-		SNI:           u.Query().Get("sni"),
-		Host:          u.Query().Get("host"),
-		Path:          u.Query().Get("path"),
-		TLS:           u.Query().Get("security"),
-		Flow:          u.Query().Get("flow"),
-		Alpn:          u.Query().Get("alpn"),
-		AllowInsecure: common.StringToBool(u.Query().Get("allowInsecure")),
-		Protocol:      "vless",
+		Ps:               u.Fragment,
+		Add:              u.Hostname(),
+		Port:             u.Port(),
+		ID:               u.User.String(),
+		Net:              q.Get("type"),
+		Type:             q.Get("headerType"),
+		SNI:              q.Get("sni"),
+		Host:             q.Get("host"),
+		Path:             q.Get("path"),
+		TLS:              q.Get("security"),
+		Flow:             q.Get("flow"),
+		Alpn:             q.Get("alpn"),
+		Fingerprint:      q.Get("fp"),
+		RealityPublicKey: q.Get("pbk"),
+		RealityShortID:   q.Get("sid"),
+		AllowInsecure:    common.StringToBool(q.Get("allowInsecure")),
+		Protocol:         "vless",
 	}
 	if data.Net == "" {
 		data.Net = "tcp"
 	}
 	if data.Net == "grpc" {
-		data.Path = u.Query().Get("serviceName")
+		data.Path = q.Get("serviceName")
 	}
 	if data.Type == "" {
 		data.Type = "none"
@@ -274,11 +520,8 @@ func ParseVlessURL(vless string) (data *V2Ray, err error) {
 	if data.TLS == "" {
 		data.TLS = "none"
 	}
-	if data.Flow == "" {
-		data.Flow = "xtls-rprx-direct"
-	}
 	if data.Type == "mkcp" || data.Type == "kcp" {
-		data.Path = u.Query().Get("seed")
+		data.Path = q.Get("seed")
 	}
 	return data, nil
 }
@@ -383,11 +626,20 @@ func (s *V2Ray) ExportToURL() string {
 		}
 		//TODO: QUIC
 		if s.TLS != "none" {
-			common.SetValue(&query, "sni", s.Host) // FIXME: it may be different from ws's host
+			sni := s.SNI
+			if sni == "" {
+				sni = s.Host
+			}
+			common.SetValue(&query, "sni", sni)
 			common.SetValue(&query, "alpn", s.Alpn)
+			common.SetValue(&query, "fp", s.Fingerprint)
 			common.SetValue(&query, "allowInsecure", common.BoolToString(s.AllowInsecure))
 		}
-		if s.TLS == "xtls" {
+		if s.TLS == "reality" || s.RealityPublicKey != "" {
+			common.SetValue(&query, "pbk", s.RealityPublicKey)
+			common.SetValue(&query, "sid", s.RealityShortID)
+		}
+		if s.Flow != "" {
 			common.SetValue(&query, "flow", s.Flow)
 		}
 

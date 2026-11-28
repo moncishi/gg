@@ -5,6 +5,7 @@ import (
 	"github.com/mzz2017/gg/common"
 	"github.com/mzz2017/gg/dialer"
 	"github.com/mzz2017/softwind/protocol/http"
+	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 	"net"
 	"net/url"
@@ -33,10 +34,10 @@ func NewHTTP(link string, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", dialer.InvalidParameterErr, err)
 	}
-	if opt.AllowInsecure {
+	if opt != nil && opt.AllowInsecure {
 		s.AllowInsecure = true
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func NewSocks5FromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
@@ -44,10 +45,10 @@ func NewSocks5FromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dial
 	if err != nil {
 		return nil, err
 	}
-	if opt.AllowInsecure {
+	if opt != nil && opt.AllowInsecure {
 		s.AllowInsecure = true
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func ParseHTTPURL(link string) (data *HTTP, err error) {
@@ -113,8 +114,15 @@ func ParseClash(o *yaml.Node) (data *HTTP, err error) {
 }
 
 func (s *HTTP) Dialer() (*dialer.Dialer, error) {
+	return s.DialerWithNext(dialer.SymmetricDirect)
+}
+
+func (s *HTTP) DialerWithNext(next proxy.Dialer) (*dialer.Dialer, error) {
+	if next == nil {
+		next = dialer.SymmetricDirect
+	}
 	u := s.URL()
-	d, err := http.NewHTTPProxy(&u, dialer.SymmetricDirect)
+	d, err := http.NewHTTPProxy(&u, next)
 	if err != nil {
 		return nil, err
 	}

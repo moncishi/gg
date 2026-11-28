@@ -22,6 +22,7 @@ var (
 	v       *viper.Viper
 	Version = "unknown"
 	verbose int
+	debug   bool
 	rootCmd = &cobra.Command{
 		Use:   "gg [flags] [command [argument ...]]",
 		Short: "go-graft redirects the traffic of given program to your proxy.",
@@ -48,6 +49,9 @@ $ gg git clone https://github.com/mzz2017/gg.git`)
 			}
 			// initiate config from args and config file
 			log := NewLogger(verbose)
+			if debug && log.GetLevel() < logrus.TraceLevel {
+				log.SetLevel(logrus.TraceLevel)
+			}
 			log.Traceln("Version:", Version)
 			log.Tracef("OS/Arch: %v/%v\n", runtime.GOOS, runtime.GOARCH)
 			v, _ = getConfig(log, true, viper.New, cmd)
@@ -152,9 +156,12 @@ func Execute() error {
 
 func init() {
 	rootCmd.PersistentFlags().CountVarP(&verbose, "verbose", "v", "verbose (-v, or -vv)")
+	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "enable debug logging")
 
 	rootCmd.PersistentFlags().StringP("node", "n", "", "node share-link of your modern proxy")
 	rootCmd.PersistentFlags().StringP("subscription", "s", "", "subscription-link of your modern proxy")
+	rootCmd.PersistentFlags().String("front-subscription", "", "level-1 front subscription link for 2-hop chained proxy")
+	rootCmd.PersistentFlags().String("dialer-proxy", "", "front proxy share-link for 2-hop chained proxy (overrides front_subscription)")
 	rootCmd.PersistentFlags().Bool("noudp", false, "do not redirect UDP traffic, even though the proxy server supports")
 	rootCmd.PersistentFlags().Bool("proxyprivate", false, "redirect traffic to private address")
 	rootCmd.PersistentFlags().String("testnode", "true", "test the connectivity before connecting to the node")
@@ -168,7 +175,7 @@ func NewLogger(verbose int) *logrus.Logger {
 	var level logrus.Level
 	switch verbose {
 	case 0:
-		level = logrus.WarnLevel
+		level = logrus.ErrorLevel
 	case 1:
 		level = logrus.InfoLevel
 	default:

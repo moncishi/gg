@@ -8,6 +8,7 @@ import (
 	"github.com/mzz2017/gg/dialer/transport/simpleobfs"
 	"github.com/mzz2017/softwind/protocol"
 	"github.com/mzz2017/softwind/protocol/shadowsocks"
+	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 	"net"
 	"net/url"
@@ -40,7 +41,7 @@ func NewShadowsocksFromLink(link string, opt *dialer.GlobalOption) (*dialer.Dial
 	if err != nil {
 		return nil, err
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func NewShadowsocksFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
@@ -48,10 +49,14 @@ func NewShadowsocksFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer
 	if err != nil {
 		return nil, err
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func (s *Shadowsocks) Dialer() (*dialer.Dialer, error) {
+	return s.DialerWithNext(dialer.SymmetricDirect)
+}
+
+func (s *Shadowsocks) DialerWithNext(next proxy.Dialer) (*dialer.Dialer, error) {
 	// FIXME: support plain/none.
 	switch s.Cipher {
 	case "aes-256-gcm", "aes-128-gcm", "chacha20-poly1305", "chacha20-ietf-poly1305":
@@ -61,8 +66,11 @@ func (s *Shadowsocks) Dialer() (*dialer.Dialer, error) {
 		}
 	}
 	var err error
-	supportUDP := s.UDP
-	d := dialer.SymmetricDirect
+	d := next
+	if d == nil {
+		d = dialer.SymmetricDirect
+	}
+	supportUDP := s.UDP && (d == dialer.SymmetricDirect)
 	switch s.Plugin.Name {
 	case "simple-obfs":
 		uSimpleObfs := url.URL{

@@ -8,6 +8,7 @@ import (
 	"github.com/mzz2017/gg/dialer/transport/ws"
 	"github.com/mzz2017/softwind/protocol"
 	"github.com/mzz2017/softwind/transport/grpc"
+	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 	"net"
 	"net/url"
@@ -41,10 +42,10 @@ func NewTrojan(link string, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if opt.AllowInsecure {
+	if opt != nil && opt.AllowInsecure {
 		s.AllowInsecure = true
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func NewTrojanFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
@@ -52,14 +53,21 @@ func NewTrojanFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dial
 	if err != nil {
 		return nil, err
 	}
-	if opt.AllowInsecure {
+	if opt != nil && opt.AllowInsecure {
 		s.AllowInsecure = true
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func (s *Trojan) Dialer() (*dialer.Dialer, error) {
-	d := dialer.SymmetricDirect
+	return s.DialerWithNext(dialer.SymmetricDirect)
+}
+
+func (s *Trojan) DialerWithNext(next proxy.Dialer) (*dialer.Dialer, error) {
+	d := next
+	if d == nil {
+		d = dialer.SymmetricDirect
+	}
 	u := url.URL{
 		Scheme: "tls",
 		Host:   net.JoinHostPort(s.Server, strconv.Itoa(s.Port)),

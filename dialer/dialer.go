@@ -55,12 +55,20 @@ func (d *Dialer) Link() string {
 }
 
 func (d *Dialer) Test(ctx context.Context, url string) (bool, error) {
+	return d.TestWithTimeout(ctx, url, 15*time.Second)
+}
+
+// TestWithTimeout verifies proxy connectivity against url within timeout.
+func (d *Dialer) TestWithTimeout(ctx context.Context, url string, timeout time.Duration) (bool, error) {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
 	cd := ContextDialer{d.Dialer}
 	cli := http.Client{
 		Transport: &http.Transport{
 			DialContext: cd.DialContext,
 		},
-		Timeout: 15 * time.Second,
+		Timeout: timeout,
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
@@ -69,7 +77,7 @@ func (d *Dialer) Test(ctx context.Context, url string) (bool, error) {
 	resp, err := cli.Do(req)
 	if err != nil {
 		var netErr net.Error
-		if errors.As(err, &netErr); netErr.Timeout() {
+		if errors.As(err, &netErr) && netErr.Timeout() {
 			err = fmt.Errorf("timeout")
 		}
 		return false, fmt.Errorf("%v: %w", ConnectivityTestFailedErr, err)
@@ -147,4 +155,28 @@ func (d *ContextDialer) DialContext(ctx context.Context, network, addr string) (
 
 type GlobalOption struct {
 	AllowInsecure bool
+	NextDialer    proxy.Dialer
+}
+
+// BaseDialer returns the configured upstream dialer or SymmetricDirect when unset.
+func (o *GlobalOption) BaseDialer() proxy.Dialer {
+	if o != nil && o.NextDialer != nil {
+		return o.NextDialer
+	}
+	return SymmetricDirect
+}
+
+// HasCustomNextDialer reports whether a non-direct upstream dialer is configured.
+func (o *GlobalOption) HasCustomNextDialer() bool {
+	return o != nil && o.NextDialer != nil && o.NextDialer != SymmetricDirect
+}
+
+// SupportsChainedExit reports whether protocol can run as the exit hop over a TCP front dialer.
+func SupportsChainedExit(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "hysteria2", "hy2":
+		return false
+	default:
+		return true
+	}
 }

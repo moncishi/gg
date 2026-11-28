@@ -35,6 +35,9 @@ type Hysteria2 struct {
 }
 
 func NewHysteria2FromLink(link string, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
+	if opt.HasCustomNextDialer() {
+		return nil, fmt.Errorf("%w: hysteria2 does not support chained exit mode", dialer.UnexpectedFieldErr)
+	}
 	s, err := ParseHysteria2URL(link)
 	if err != nil {
 		return nil, err
@@ -46,6 +49,9 @@ func NewHysteria2FromLink(link string, opt *dialer.GlobalOption) (*dialer.Dialer
 }
 
 func NewHysteria2FromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
+	if opt.HasCustomNextDialer() {
+		return nil, fmt.Errorf("%w: hysteria2 does not support chained exit mode", dialer.UnexpectedFieldErr)
+	}
 	s, err := ParseClash(o)
 	if err != nil {
 		return nil, err

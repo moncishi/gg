@@ -6,6 +6,7 @@ import (
 	"github.com/mzz2017/gg/common"
 	"github.com/mzz2017/gg/dialer"
 	ssr "github.com/v2rayA/shadowsocksR/client"
+	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 	"net"
 	"net/url"
@@ -37,7 +38,7 @@ func NewShadowsocksR(link string, opt *dialer.GlobalOption) (*dialer.Dialer, err
 	if err != nil {
 		return nil, err
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func NewShadowsocksRFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*dialer.Dialer, error) {
@@ -45,10 +46,17 @@ func NewShadowsocksRFromClashObj(o *yaml.Node, opt *dialer.GlobalOption) (*diale
 	if err != nil {
 		return nil, err
 	}
-	return s.Dialer()
+	return s.DialerWithNext(opt.BaseDialer())
 }
 
 func (s *ShadowsocksR) Dialer() (*dialer.Dialer, error) {
+	return s.DialerWithNext(dialer.SymmetricDirect)
+}
+
+func (s *ShadowsocksR) DialerWithNext(next proxy.Dialer) (*dialer.Dialer, error) {
+	if next == nil {
+		next = dialer.SymmetricDirect
+	}
 	u := url.URL{
 		Scheme: "ssr",
 		User:   url.UserPassword(s.Cipher, s.Password),
@@ -60,7 +68,7 @@ func (s *ShadowsocksR) Dialer() (*dialer.Dialer, error) {
 			"obfs_param":     []string{s.ObfsParam},
 		}.Encode(),
 	}
-	d, err := ssr.NewSSR(u.String(), dialer.SymmetricDirect, nil)
+	d, err := ssr.NewSSR(u.String(), next, nil)
 	if err != nil {
 		return nil, err
 	}
