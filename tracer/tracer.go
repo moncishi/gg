@@ -73,13 +73,12 @@ func New(ctx context.Context, name string, argv []string, attr *os.ProcAttr, dia
 		attr.Sys.Pdeathsig = syscall.SIGCHLD
 		proc, err := os.StartProcess(name, argv, attr)
 		if err != nil {
-			close(done)
 			t.exitErr = err
+			close(done)
 			return
 		}
 		t.proc = proc
 		close(done)
-		time.Sleep(1 * time.Millisecond)
 		code, err := t.trace()
 		t.exitCode = code
 		t.exitErr = err
@@ -100,31 +99,68 @@ func (t *Tracer) Wait() (exitCode int, err error) {
 	return t.exitCode, t.exitErr
 }
 
+type ptraceInitOps struct {
+	wait4            func(pid int, wstatus *syscall.WaitStatus, options int, rusage *syscall.Rusage) (int, error)
+	ptraceSetOptions func(pid int, options int) error
+	ptraceSyscall    func(pid int, signal int) error
+}
+
+var defaultPtraceInitOps = ptraceInitOps{
+	wait4:            syscall.Wait4,
+	ptraceSetOptions: syscall.PtraceSetOptions,
+	ptraceSyscall:    syscall.PtraceSyscall,
+}
+
+// initTracee waits for a child launched with PTRACE_TRACEME to hit its initial
+// execve ptrace-stop, configures ptrace options, and resumes it to the first
+// syscall stop. If the tracee already exited or was killed before stopping,
+// done is true and exitCode holds its exit status.
+func initTracee(proc int, options int, ops ptraceInitOps) (exitCode int, done bool, err error) {
+	var status syscall.WaitStatus
+	for {
+		_, err = ops.wait4(proc, &status, 0, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return 0, true, fmt.Errorf("initial wait4() threw: %w", err)
+		}
+		break
+	}
+	switch {
+	case status.Exited():
+		return status.ExitStatus(), true, nil
+	case status.Signaled():
+		return status.ExitStatus(), true, nil
+	case !status.Stopped():
+		return 0, true, fmt.Errorf("unexpected initial wait status: %v", status)
+	}
+
+	if err = ops.ptraceSetOptions(proc, options); err != nil {
+		return 0, true, fmt.Errorf("PtraceSetOptions() threw: %w", err)
+	}
+
+	initialSig := 0
+	if stopSig := status.StopSignal(); stopSig != syscall.SIGTRAP && stopSig != syscall.SIGSTOP {
+		initialSig = int(stopSig)
+	}
+	if err = ops.ptraceSyscall(proc, initialSig); err != nil {
+		if err == syscall.ESRCH {
+			return 0, true, fmt.Errorf("tracee died unexpectedly: %w", err)
+		}
+		return 0, true, fmt.Errorf("PtraceSyscall() threw: %w", err)
+	}
+	return 0, false, nil
+}
+
 // Trace traces the process. proc is the process ID (main thread).
 func (t *Tracer) trace() (exitCode int, err error) {
 	proc := t.proc.Pid
 	// Thanks https://stackoverflow.com/questions/5477976/how-to-ptrace-a-multi-threaded-application and https://github.com/hmgle/graftcp
-	err = syscall.PtraceAttach(proc)
-	if err != nil {
-		if err == syscall.EPERM {
-			_, err = syscall.PtraceGetEventMsg(proc)
-			if err != nil {
-				return 0, err
-			}
-		} else {
-			return 0, err
-		}
-	}
 	options := syscall.PTRACE_O_TRACECLONE | syscall.PTRACE_O_TRACEFORK |
 		syscall.PTRACE_O_TRACEVFORK | syscall.PTRACE_O_TRACEEXEC
-	if err = syscall.PtraceSetOptions(proc, options); err != nil {
-		return 0, err
-	}
-	if err = syscall.PtraceSyscall(proc, 0); err != nil {
-		if err == syscall.ESRCH {
-			return 0, fmt.Errorf("tracee died unexpectedly: %w", err)
-		}
-		return 0, fmt.Errorf("PtraceSyscall() threw: %w", err)
+	if exitCode, done, err := initTracee(proc, options, defaultPtraceInitOps); done {
+		return exitCode, err
 	}
 	//t.log.Tracef("child %v created\n", proc)
 	for {
@@ -137,6 +173,9 @@ func (t *Tracer) trace() (exitCode int, err error) {
 		var status syscall.WaitStatus
 		child, err := syscall.Wait4(-1, &status, syscall.WALL, nil)
 		if err != nil {
+			if err == syscall.EINTR {
+				continue
+			}
 			return 0, fmt.Errorf("wait4() threw: %w", err)
 		}
 		select {
