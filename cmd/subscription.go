@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/mzz2017/gg/common"
+	"github.com/mzz2017/gg/config"
 	"github.com/mzz2017/gg/dialer"
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -114,25 +116,88 @@ func resolveSubscriptionAsSIP008(log *logrus.Logger, opt *dialer.GlobalOption, b
 	return
 }
 
-func pullDialersFromSubscription(log *logrus.Logger, opt *dialer.GlobalOption, subscription string) (dialers []*dialer.Dialer, err error) {
-	resp, err := http.Get(subscription)
+func fetchSubscription(subscription string, userAgent string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, subscription, nil)
+	if err != nil {
+		return nil, err
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("unexpected HTTP status: %s", resp.Status)
+	}
+	return io.ReadAll(resp.Body)
+}
+
+func matchRegion(name string, sub config.Subscription) bool {
+	if !sub.RegionFilterEnabled {
+		return true
+	}
+	pattern := strings.TrimSpace(sub.Region)
+	if pattern == "" {
+		return true
+	}
+	// Support comma-separated keywords/patterns (including Chinese comma) as well as regex like "香港|HK".
+	normalized := strings.ReplaceAll(pattern, "，", ",")
+	tokens := strings.Split(normalized, ",")
+	hasToken := false
+	for _, token := range tokens {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			continue
+		}
+		hasToken = true
+		if re, err := regexp.Compile("(?i)" + token); err == nil {
+			if re.MatchString(name) {
+				return true
+			}
+		} else if strings.Contains(strings.ToLower(name), strings.ToLower(token)) {
+			return true
+		}
+	}
+	return !hasToken
+}
+
+func filterDialersByRegion(log *logrus.Logger, dialers []*dialer.Dialer, sub config.Subscription) []*dialer.Dialer {
+	if !sub.RegionFilterEnabled || strings.TrimSpace(sub.Region) == "" {
+		return dialers
+	}
+	filtered := make([]*dialer.Dialer, 0, len(dialers))
+	for _, d := range dialers {
+		if matchRegion(d.Name(), sub) {
+			filtered = append(filtered, d)
+		} else {
+			log.Tracef("skip node %q by region filter %q", d.Name(), sub.Region)
+		}
+	}
+	if len(filtered) == 0 {
+		log.Warnf("Region filter %q matched 0/%d nodes", sub.Region, len(dialers))
+	} else {
+		log.Infof("Region filter %q matched %d/%d nodes", sub.Region, len(filtered), len(dialers))
+	}
+	return filtered
+}
+
+func pullDialersFromSubscription(log *logrus.Logger, opt *dialer.GlobalOption, sub config.Subscription) (dialers []*dialer.Dialer, err error) {
+	b, err := fetchSubscription(sub.Link, sub.UserAgent)
 	if err != nil {
 		return nil, err
 	}
 	if dialers, err = resolveSubscriptionAsSIP008(log, opt, b); err == nil {
-		return dialers, nil
+		return filterDialersByRegion(log, dialers, sub), nil
 	} else {
 		log.Traceln(err)
 	}
 	if dialers, err = resolveSubscriptionAsClash(log, opt, b); err == nil {
-		return dialers, nil
+		return filterDialersByRegion(log, dialers, sub), nil
 	} else {
 		log.Traceln(err)
 	}
-	return resolveSubscriptionAsBase64(log, opt, b), nil
+	return filterDialersByRegion(log, resolveSubscriptionAsBase64(log, opt, b), sub), nil
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	io2 "github.com/mzz2017/softwind/pkg/zeroalloc/io"
+	"io"
 	"net"
 	"net/netip"
 	"time"
@@ -24,8 +25,8 @@ func (p *Proxy) handleTCP(conn net.Conn) error {
 	defer c.Close()
 	if err = RelayTCP(conn, c); err != nil {
 		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			return nil // ignore i/o timeout
+		if (errors.As(err, &netErr) && netErr.Timeout()) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+			return nil // ignore normal connection close / timeout
 		}
 		return fmt.Errorf("handleTCP relay error: %w", err)
 	}
