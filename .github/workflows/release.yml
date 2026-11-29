@@ -1,5 +1,8 @@
 name: Release
 
+permissions:
+  contents: write
+
 on:
   release:
     types: [prereleased]
@@ -80,15 +83,19 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: '1.18'
+          go-version-file: 'go.mod'
 
       - name: Get project dependencies
         run: go mod download
 
+      - name: Run unit tests
+        if: matrix.goarch == 'amd64'
+        run: go test -tags with_utls ./...
+
       - name: Build gg
         run: |
-          go build -v -o gg-$ASSET_NAME -trimpath -ldflags "-X github.com/mzz2017/gg/cmd.Version=${{ steps.get_version.outputs.VERSION }} -s -w -buildid=" .
-          upx gg-$ASSET_NAME
+          go build -v -tags with_utls -o gg-$ASSET_NAME -trimpath -ldflags "-X github.com/mzz2017/gg/cmd.Version=${{ steps.get_version.outputs.VERSION }} -s -w -buildid=" .
+          if command -v upx >/dev/null 2>&1; then upx gg-$ASSET_NAME; fi
       
       - name: Smoking test
         if: matrix.goarch == 'amd64'

@@ -27,7 +27,7 @@
   - `dialer/shadowsocks/shadowsocks.go` 的自赋值；
   - `tracer/stop_handler.go` 三处 `reflect.SliceHeader` 警告。
 - `gofmt -l .`：当前输出 `cmd/infra/su.go`、`cmd/subscription_test.go`、`proxy/tcp.go`。
-- Release 工作流只做交叉构建和 amd64 冒烟，且仍声明 Go 1.18；不能替代当前工具链下的完整验证。
+- Release 工作流按 `go.mod` 工具链并带 `-tags with_utls` 执行交叉构建、amd64 单测与冒烟测试。
 
 未解决项集中记录在 [docs/todo.md](docs/todo.md)。修复后更新本基线，不在这里追加事件历史。
 
