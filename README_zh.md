@@ -1,6 +1,6 @@
 # gg (go-graft)
 
-[README](README.md) | [中文文档](README_zh.md)
+[README](README.md) | [中文文档](README_zh.md) | [项目文档](docs/README.md)
 
 gg 是一个命令行工具，可在 Linux 环境下对任意命令进行一键代理，而无需安装 v2ray 等其他工具。
 
@@ -195,15 +195,7 @@ gg curl ipv4.appspot.com
 gg config
 ```
 
-> ```
-> node=
-> subscription.link=https://example.com/path/to/sub
-> subscription.select=first
-> subscription.cache_last_node=true
-> cache.subscription.last_node=trojan-go://MY_TROJAN_GO_SERVER_SHARE_LINK
-> no_udp=false
-> test_node_before_use=true
-> ```
+配置字段、默认值与缓存语义见 [业务逻辑文档](docs/business-logic.md)。
 
 清除、重置某个特定配置项:
 
@@ -308,23 +300,9 @@ complete -c gg -x -a "(__fish_complete_gg_subcommand)"
 
 ### 协议类型
 
-- [x] HTTP(S)
-- [x] Socks5
-- [x] VMess(AEAD, alterID=0) / VLESS
-    - [x] TCP
-    - [x] WS
-    - [x] TLS
-    - [x] GRPC
-- [x] Shadowsocks
-    - [x] AEAD Ciphers
-    - [x] Shadowsocks 2022
-    - [x] Stream Ciphers
-    - [x] simple-obfs (not tested)
-    - [ ] v2ray-plugin
-- [x] ShadowsocksR
-- [x] Trojan
-    - [x] Trojan-gfw
-    - [x] Trojan-go
+支持 AnyTLS、Hysteria2、VMess/VLESS（含 Reality 与 XTLS Vision）、Shadowsocks（AEAD/SS2022）、ShadowsocksR、Trojan、SOCKS 与 HTTP(S)。
+
+完整的分享链接 scheme、Clash 类型、传输能力和兼容限制以 [架构文档](docs/architecture.md) 为准。
 
 ### 订阅类型
 

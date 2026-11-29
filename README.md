@@ -1,6 +1,6 @@
 # gg (go-graft)
 
-[README](README.md) | [中文文档](README_zh.md)
+[README](README.md) | [中文文档](README_zh.md) | [Project docs](docs/README.md)
 
 ## What is gg?
 
@@ -202,15 +202,7 @@ List config variables:
 gg config
 ```
 
-> ```
-> node=
-> subscription.link=https://example.com/path/to/sub
-> subscription.select=first
-> subscription.cache_last_node=true
-> cache.subscription.last_node=trojan-go://MY_TROJAN_GO_SERVER_SHARE_LINK
-> no_udp=false
-> test_node_before_use=true
-> ```
+See [the business logic document](docs/business-logic.md) for configuration fields, defaults, and cache semantics.
 
 Unset or reset specific config variable:
 
@@ -316,26 +308,9 @@ complete -c gg -x -a "(__fish_complete_gg_subcommand)"
 
 ### Protocol
 
-- [x] HTTP(S)
-- [x] Socks
-  - [x] Socks4
-  - [x] Socks4a
-  - [x] Socks5
-- [x] VMess(AEAD, alterID=0) / VLESS
-  - [x] TCP
-  - [x] WS
-  - [x] TLS
-  - [x] GRPC
-- [x] Shadowsocks
-  - [x] AEAD Ciphers
-  - [x] Shadowsocks 2022
-  - [x] simple-obfs (not tested)
-  - [x] Stream Ciphers
-  - [ ] v2ray-plugin
-- [x] ShadowsocksR
-- [x] Trojan
-  - [x] Trojan-gfw
-  - [x] Trojan-go
+Supported protocols include AnyTLS, Hysteria2, VMess/VLESS (including Reality and XTLS Vision), Shadowsocks (AEAD/SS2022), ShadowsocksR, Trojan, SOCKS, and HTTP(S).
+
+See the [architecture document](docs/architecture.md) for the authoritative share-link schemes, Clash types, transports, and compatibility limits.
 
 ### Subscription
 
